@@ -63,12 +63,12 @@ static void handle_button_down(uint8_t btn) {
         return;
     }
     action_exec(MAKE_MOUSE_BUTTON_EVENT(btn, true));
-    // host_get_mouse_buttons() reflects the last sent report, which
+    // host_last_mouse_buttons() reflects the last sent report, which
     // does not yet include our new bit (mousekey will set it on its
     // next flush). OR in the bit so the activation check sees the
     // imminent state.
     report_mouse_t r = {0};
-    r.buttons        = (uint8_t)(host_get_mouse_buttons() | (1u << btn));
+    r.buttons        = (uint8_t)(host_last_mouse_buttons() | (1u << btn));
     feed_auto_mouse(r);
 }
 
@@ -103,7 +103,7 @@ static void handle_motion_rel(int16_t dx, int16_t dy) {
     report_mouse_t r = {0};
     r.x              = dx;
     r.y              = dy;
-    r.buttons        = host_get_mouse_buttons();
+    r.buttons        = host_last_mouse_buttons();
     host_mouse_send(&r);
     feed_auto_mouse(r);
 }
