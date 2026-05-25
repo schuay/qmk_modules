@@ -202,7 +202,7 @@ In `keymap.json`:
 
 ```json
 {
-    "modules": ["schuay/mouse_bridge"],
+    "modules": ["schuay/native_mouse"],
     "features": {
         "mouse_map": true
     }
@@ -229,15 +229,15 @@ These keep keyboard and mouse reports in a single endpoint FIFO -- that's the
 ordering guarantee the settling property rides on. The module hard-errors at
 compile time if they're missing.
 
-Host daemon (in this repo's [`daemon/`](../../../daemon/) directory):
+Host daemon (in this repo's [`daemon/`](../daemon/) directory):
 
 | File                                                                        | Role                                  |
 |-----------------------------------------------------------------------------|---------------------------------------|
-| [`qmk_mouse_bridge.py`](../../../daemon/qmk_mouse_bridge.py)                | The daemon -- single Python script.   |
-| [`install.sh`](../../../daemon/install.sh)                                  | Installs the udev rule + systemd unit.|
-| [`99-qmk-mouse-bridge.rules`](../../../daemon/99-qmk-mouse-bridge.rules)    | udev rule (matches by usage tag).     |
-| [`qmk-mouse-bridge.service`](../../../daemon/qmk-mouse-bridge.service)      | systemd `--user` unit.                |
-| [`requirements.txt`](../../../daemon/requirements.txt)                      | Python deps.                          |
+| [`qmk_mouse_bridge.py`](../daemon/qmk_mouse_bridge.py)                | The daemon -- single Python script.   |
+| [`install.sh`](../daemon/install.sh)                                  | Installs the udev rule + systemd unit.|
+| [`99-qmk-mouse-bridge.rules`](../daemon/99-qmk-mouse-bridge.rules)    | udev rule (matches by usage tag).     |
+| [`qmk-mouse-bridge.service`](../daemon/qmk-mouse-bridge.service)      | systemd `--user` unit.                |
+| [`requirements.txt`](../daemon/requirements.txt)                      | Python deps.                          |
 
 Discovery is by the standard QMK Raw HID usage tag (`0xFF60` / `0x61`), so
 the daemon works against any QMK keyboard with this module installed -- no

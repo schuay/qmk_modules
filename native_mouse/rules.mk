@@ -1,4 +1,4 @@
-# QMK Mouse Bridge module -- compile-time dependencies.
+# QMK Native Mouse module -- compile-time dependencies.
 
 # Raw HID transport: the module owns raw_hid_receive (or hooks via
 # via_command_kb when VIA_ENABLE is set), so the raw HID interface

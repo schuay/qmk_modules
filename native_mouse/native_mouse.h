@@ -8,7 +8,7 @@
 /**
  * \file
  *
- * \defgroup mouse_bridge Mouse Bridge module
+ * \defgroup native_mouse Native Mouse module
  * \{
  *
  * Routes host-originated mouse events that arrive over the Raw HID
@@ -38,8 +38,8 @@
  *
  * A keyboard that *itself* implements `via_command_kb` will collide
  * with the module's strong override at link time. Set
- * `MOUSE_BRIDGE_NO_VIA_SHIM` in that keyboard's config to suppress the
- * module's auto-hook and dispatch to `raw_hid_mouse_handle()` from
+ * `NATIVE_MOUSE_NO_VIA_SHIM` in that keyboard's config to suppress the
+ * module's auto-hook and dispatch to `native_mouse_handle()` from
  * inside the keyboard's own `via_command_kb` (or `raw_hid_receive`).
  *
  *
@@ -131,11 +131,11 @@
  */
 
 #if !defined(MOUSE_MAP_ENABLE)
-#    error "mouse_bridge requires MOUSE_MAP_ENABLE -- declare it in your keymap.json features or rules.mk."
+#    error "native_mouse requires MOUSE_MAP_ENABLE -- declare it in your keymap.json features or rules.mk."
 #endif
 
 #if !defined(KEYBOARD_SHARED_EP) || !defined(MOUSE_SHARED_EP)
-#    error "mouse_bridge requires KEYBOARD_SHARED_EP and MOUSE_SHARED_EP so keyboard and mouse reports share a single USB IN endpoint FIFO. See the 'Endpoint ordering' section in mouse_bridge.h."
+#    error "native_mouse requires KEYBOARD_SHARED_EP and MOUSE_SHARED_EP so keyboard and mouse reports share a single USB IN endpoint FIFO. See the 'Endpoint ordering' section in native_mouse.h."
 #endif
 
 #ifndef RAW_HID_MOUSE_PREFIX
@@ -160,11 +160,11 @@ enum raw_hid_mouse_subkind {
  * The caller is responsible for verifying the prefix byte
  * (`data[0] == RAW_HID_MOUSE_PREFIX`) -- the module's auto-hook does
  * this. Exposed for keyboards that opt out of the auto-hook with
- * `MOUSE_BRIDGE_NO_VIA_SHIM` and dispatch to this function from their
+ * `NATIVE_MOUSE_NO_VIA_SHIM` and dispatch to this function from their
  * own `via_command_kb` or `raw_hid_receive`.
  *
  * Short / malformed packets are silent no-ops.
  */
-void raw_hid_mouse_handle(uint8_t *data, uint8_t length);
+void native_mouse_handle(uint8_t *data, uint8_t length);
 
 /** \} */

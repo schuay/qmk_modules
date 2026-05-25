@@ -1,7 +1,7 @@
 // Copyright 2026 Jakob Linke
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "mouse_bridge.h"
+#include "native_mouse.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -21,7 +21,7 @@
 // range on the daemon side, and breaks every shipped mouse_buttonmap
 // declaration that assumed 8 columns. If MOUSE_BUTTON_COUNT ever
 // needs to grow, the FRAME body layout must widen in lockstep.
-STATIC_ASSERT(MOUSE_BUTTON_COUNT == 8, "mouse_bridge FRAME wire format pins MOUSE_BUTTON_COUNT at 8.");
+STATIC_ASSERT(MOUSE_BUTTON_COUNT == 8, "native_mouse FRAME wire format pins MOUSE_BUTTON_COUNT at 8.");
 
 #if defined(POINTING_DEVICE_ENABLE) && defined(POINTING_DEVICE_AUTO_MOUSE_ENABLE)
 #    include "pointing_device_auto_mouse.h"
@@ -187,7 +187,7 @@ static void handle_frame(const uint8_t *body, uint8_t body_len) {
     }
 }
 
-void raw_hid_mouse_handle(uint8_t *data, uint8_t length) {
+void native_mouse_handle(uint8_t *data, uint8_t length) {
     if (data == NULL || length < 2) {
         return;
     }
@@ -216,10 +216,10 @@ void raw_hid_mouse_handle(uint8_t *data, uint8_t length) {
 }
 
 // Auto-hook to take over raw HID dispatch for 0xFD-prefixed packets.
-// Suppressed by `MOUSE_BRIDGE_NO_VIA_SHIM`; that lets keyboards which
+// Suppressed by `NATIVE_MOUSE_NO_VIA_SHIM`; that lets keyboards which
 // already define their own via_command_kb dispatch to
-// raw_hid_mouse_handle() from inside it without a strong-symbol collision.
-#if defined(MOUSE_BRIDGE_NO_VIA_SHIM)
+// native_mouse_handle() from inside it without a strong-symbol collision.
+#if defined(NATIVE_MOUSE_NO_VIA_SHIM)
 // User wires it up themselves.
 #elif defined(VIA_ENABLE)
 // VIA owns raw_hid_receive. via_command_kb is the official extension
@@ -233,7 +233,7 @@ bool via_command_kb(uint8_t *data, uint8_t length) {
     if (length < 1 || data[0] != RAW_HID_MOUSE_PREFIX) {
         return false;
     }
-    raw_hid_mouse_handle(data, length);
+    native_mouse_handle(data, length);
     return true;
 }
 #else
@@ -244,6 +244,6 @@ void raw_hid_receive(uint8_t *data, uint8_t length) {
     if (length < 1 || data[0] != RAW_HID_MOUSE_PREFIX) {
         return;
     }
-    raw_hid_mouse_handle(data, length);
+    native_mouse_handle(data, length);
 }
 #endif
