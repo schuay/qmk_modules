@@ -1,0 +1,9 @@
+{
+    "module_name": "Mouse Bridge",
+    "maintainer": "schuay",
+    "license": "GPL-2.0-or-later",
+    "url": "https://github.com/schuay/qmk_modules",
+    "features": {
+        "mouse_map": true
+    }
+}
