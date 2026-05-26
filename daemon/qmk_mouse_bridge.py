@@ -42,15 +42,18 @@ The previous architecture used a uinput mirror plus a fixed daemon-side
 wait to keep the modifier ahead of the click in the compositor. That wait
 is now firmware-side; see RAW_HID_MOUSE_CLICK_DEFER_MS in raw_hid_mouse.h.
 
-Linux only. Requires `python-evdev`, `hid`, and `pyudev`.
+Linux only. Talks to the keyboard via `/dev/hidraw*` directly.
+Requires `python-evdev` and `pyudev`.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
 import fnmatch
 import logging
 import os
+import select
 import signal
 import struct
 import sys
@@ -58,7 +61,6 @@ from dataclasses import dataclass
 from typing import Optional
 
 import evdev
-import hid
 import pyudev
 
 # QMK universal Raw HID descriptor tag. Defined in
@@ -210,6 +212,180 @@ def device_admitted(by_id_names: list[str],
     return False, "no --include pattern matched"
 
 
+# --------------------------------------------------------------------
+# Direct /dev/hidraw* I/O.
+# --------------------------------------------------------------------
+
+# HID Usage tag for the Mouse interface (Generic Desktop / Mouse).
+# Used to verify the keyboard actually exposes a mouse HID endpoint
+# before we engage; otherwise we'd grab the user's physical mouse and
+# forward to a firmware that can't produce mouse reports.
+_USAGE_PAGE_GENERIC_DESKTOP_BYTES = bytes([0x05, 0x01])
+_USAGE_MOUSE_BYTES = bytes([0x09, 0x02])
+
+
+def _descriptor_advertises_mouse(desc: bytes) -> bool:
+    """True iff the HID report descriptor contains a Generic Desktop /
+    Mouse top-level usage. Scans for the byte sequence `05 01` (Usage
+    Page Generic Desktop) followed within a window by `09 02` (Usage
+    Mouse) -- same heuristic the udev helper uses for the QMK Raw HID
+    tag. Doesn't need a full HID parser; the two tags appear verbatim
+    near the top of any mouse-capable collection.
+    """
+    i = desc.find(_USAGE_PAGE_GENERIC_DESKTOP_BYTES)
+    while i != -1:
+        # Look for `09 02` within the next ~32 bytes (a top-level usage
+        # always follows its Usage Page immediately in QMK descriptors;
+        # the small window is just paranoia against false negatives).
+        if _USAGE_MOUSE_BYTES in desc[i:i + 32]:
+            return True
+        i = desc.find(_USAGE_PAGE_GENERIC_DESKTOP_BYTES, i + 1)
+    return False
+
+
+def _read_descriptor(hidraw_sysfs: str) -> bytes:
+    try:
+        with open(f"{hidraw_sysfs}/device/report_descriptor", "rb") as f:
+            return f.read()
+    except OSError:
+        return b""
+
+
+def _enumerate_hid_devices() -> list[dict]:
+    """List the QMK Raw HID interface of every connected QMK keyboard.
+
+    Walks /sys/class/hidraw via pyudev and selects nodes tagged
+    `QMK_RAW_HID=1` by 99-qmk-mouse-bridge.rules. Returns dicts shaped
+    for select_keyboard() and DeviceFilter.matches():
+
+        { 'path': b'/dev/hidraw6',
+          'vendor_id': 0xfaad, 'product_id': 0x23b7,
+          'usage_page': 0xff60, 'usage': 0x61,
+          'product_string': 'cirrus40',
+          'manufacturer_string': 'schuay',
+          'serial_number': '...',
+          'interface_number': 1 }
+
+    A keyboard without QMK_RAW_HID=1 (rule not loaded, or descriptor
+    doesn't have the Raw HID usage tag) is invisible to the daemon by
+    design.
+    """
+    context = pyudev.Context()
+    out: list[dict] = []
+    for dev in context.list_devices(subsystem="hidraw"):
+        if dev.properties.get("QMK_RAW_HID") != "1":
+            continue
+        node = dev.device_node  # /dev/hidrawN
+        if not node:
+            continue
+        # HID parent (one level up) holds vid/pid/name. The USB-interface
+        # parent holds the interface number.
+        hid_parent = dev.find_parent("hid")
+        usb_iface = dev.find_parent("usb", device_type="usb_interface")
+        # HID_ID is "BUS:VID:PID" (each in hex, zero-padded width 8 -- not 4).
+        vid = pid = 0
+        if hid_parent is not None:
+            hid_id = hid_parent.properties.get("HID_ID", "")
+            parts = hid_id.split(":")
+            if len(parts) == 3:
+                try:
+                    vid = int(parts[1], 16)
+                    pid = int(parts[2], 16)
+                except ValueError:
+                    pass
+        product_string = ""
+        manufacturer_string = ""
+        serial = ""
+        if hid_parent is not None:
+            product_string = hid_parent.properties.get("HID_NAME", "")
+            serial = hid_parent.properties.get("HID_UNIQ", "")
+        interface_number = -1
+        if usb_iface is not None:
+            try:
+                interface_number = int(usb_iface.attributes.asstring("bInterfaceNumber"), 16)
+            except (KeyError, ValueError, AttributeError):
+                pass
+        out.append({
+            "path": node.encode(),
+            "vendor_id": vid,
+            "product_id": pid,
+            "usage_page": DEFAULT_QMK_RAW_USAGE_PAGE,
+            "usage": DEFAULT_QMK_RAW_USAGE,
+            "product_string": product_string,
+            "manufacturer_string": manufacturer_string,
+            "serial_number": serial,
+            "interface_number": interface_number,
+        })
+    return out
+
+
+def _enumerate_vid_pid(vid: int, pid: int) -> list[dict]:
+    """Subset of _enumerate_hid_devices() filtered to a specific vid/pid.
+    Used by the presence loop to detect disappearance (returns [] -> the
+    keyboard is gone). vid/pid both default to 0 means "any"."""
+    devs = _enumerate_hid_devices()
+    if vid == 0 and pid == 0:
+        return devs
+    return [d for d in devs if d["vendor_id"] == vid and d["product_id"] == pid]
+
+
+class HidrawDevice:
+    """Open /dev/hidraw* and exchange unnumbered Raw HID reports with it.
+
+    QMK Raw HID is 32-byte unnumbered reports (no Report ID in the
+    descriptor), so this is a thin wrapper around os.open / read / write:
+
+      * write(payload): caller passes b'\\x00' + 32-byte report. The
+        leading 0x00 is the report-ID byte the hidraw kernel interface
+        expects for unnumbered output reports.
+      * read(max_size, timeout_ms): returns the report body, stripped
+        of the leading 0x00 the kernel prepends to read buffers for
+        unnumbered reports. Returns b'' on timeout.
+      * close(): drops the fd.
+
+    OSError is the only exception this class raises.
+    """
+
+    def __init__(self, path):
+        if isinstance(path, bytes):
+            path = path.decode()
+        self.path = path
+        self._fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+
+    def write(self, data: bytes) -> int:
+        # Caller supplies the leading report-ID byte; for unnumbered
+        # output reports it's 0x00.
+        return os.write(self._fd, data)
+
+    def read(self, max_size: int, timeout_ms: int = 0) -> bytes:
+        timeout_s = timeout_ms / 1000.0 if timeout_ms > 0 else None
+        try:
+            ready, _, _ = select.select([self._fd], [], [], timeout_s)
+        except (OSError, ValueError):
+            return b""
+        if not ready:
+            return b""
+        # +1 to cover the leading report-ID byte the kernel always
+        # returns. For unnumbered reports it's 0x00.
+        try:
+            buf = os.read(self._fd, max_size + 1)
+        except OSError as exc:
+            if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                return b""
+            raise
+        if buf and buf[0] == 0:
+            return buf[1:]
+        return buf
+
+    def close(self) -> None:
+        if self._fd >= 0:
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass
+            self._fd = -1
+
+
 @dataclass(frozen=True)
 class DeviceFilter:
     """User-supplied constraints on which QMK keyboard to bridge to.
@@ -238,7 +414,7 @@ class DeviceFilter:
 
 
 def _describe(info: dict) -> str:
-    """Compact human label for a hidapi info dict, for log messages."""
+    """Compact human label for a device-info dict, for log messages."""
     vid = info.get("vendor_id", 0)
     pid = info.get("product_id", 0)
     product = info.get("product_string") or "?"
@@ -250,16 +426,35 @@ def _describe(info: dict) -> str:
 def _device_has_mouse_interface(vid: int, pid: int) -> bool:
     """True iff (vid, pid) advertises a Generic Desktop / Mouse top-level usage.
 
-    hidapi enumerates one entry per top-level usage, so a composite device
-    that exposes both Raw HID and Mouse appears at least twice in the
-    enumerate() list. Mouse interfaces use the standard HID Usage Tables
-    identifiers regardless of whether the keyboard runs on a shared endpoint.
+    Walks every hidraw subnode belonging to USB devices with the given
+    vid/pid and looks for `05 01` (Usage Page Generic Desktop) + `09 02`
+    (Usage Mouse) in any of their report descriptors. A shared-endpoint
+    QMK build puts its mouse usage inside the keyboard interface's
+    descriptor, so we cannot assume a separate hidraw node -- any node
+    whose descriptor contains the tag pair counts.
     """
-    return any(
-        info.get("usage_page") == HID_USAGE_PAGE_GENERIC_DESKTOP
-        and info.get("usage") == HID_USAGE_MOUSE
-        for info in hid.enumerate(vid, pid)
-    )
+    context = pyudev.Context()
+    for dev in context.list_devices(subsystem="hidraw"):
+        hid_parent = dev.find_parent("hid")
+        if hid_parent is None:
+            continue
+        hid_id = hid_parent.properties.get("HID_ID", "")
+        parts = hid_id.split(":")
+        if len(parts) != 3:
+            continue
+        try:
+            this_vid = int(parts[1], 16)
+            this_pid = int(parts[2], 16)
+        except ValueError:
+            continue
+        if this_vid != vid or this_pid != pid:
+            continue
+        # /sys/class/hidraw/hidrawN/device/report_descriptor is world-readable
+        # even when /dev/hidrawN isn't, so this works without uaccess.
+        desc = _read_descriptor(dev.sys_path)
+        if _descriptor_advertises_mouse(desc):
+            return True
+    return False
 
 
 class _SelectionWarnings:
@@ -296,7 +491,7 @@ def select_keyboard(filter: DeviceFilter, warnings: _SelectionWarnings) -> Optio
     de-duplicated via the supplied `_SelectionWarnings` so the journal
     sees one line per change, not one per poll.
     """
-    candidates = [info for info in hid.enumerate(0, 0) if filter.matches(info)]
+    candidates = [info for info in _enumerate_hid_devices() if filter.matches(info)]
     if not candidates:
         warnings.reset_ambiguity()
         return None
@@ -349,7 +544,7 @@ class HidSender:
     """
 
     def __init__(self, filter: DeviceFilter, on_state_change=None) -> None:
-        self._device: Optional[hid.Device] = None
+        self._device: Optional[HidrawDevice] = None
         self._filter = filter
         self._on_state_change = on_state_change or (lambda _connected: None)
         self._selection_warnings = _SelectionWarnings()
@@ -366,9 +561,9 @@ class HidSender:
         if info is None:
             return False
         try:
-            self._device = hid.Device(path=info["path"])
-        except (hid.HIDException, OSError) as exc:
-            logger.warning("hid open failed for %s: %s", _describe(info), exc)
+            self._device = HidrawDevice(info["path"])
+        except OSError as exc:
+            logger.warning("hidraw open failed for %s: %s", _describe(info), exc)
             self._device = None
             return False
         self.active_vid_pid = (info["vendor_id"], info["product_id"])
@@ -397,7 +592,7 @@ class HidSender:
         firmware doesn't answer -- a pre-handshake firmware build is
         a perfectly valid configuration.
 
-        The hidapi read is blocking and is wrapped in asyncio.to_thread
+        The hidraw read is blocking and is wrapped in asyncio.to_thread
         so it doesn't stall the event loop. Worst case: the thread
         blocks for VERSION_HANDSHAKE_TIMEOUT_MS on shutdown.
         """
@@ -408,12 +603,12 @@ class HidSender:
         request[1] = SUB_GET_VERSION
         try:
             self._device.write(b"\x00" + bytes(request))
-        except (hid.HIDException, OSError) as exc:
+        except OSError as exc:
             logger.debug("version handshake write failed: %s", exc)
             return
         try:
             reply = await asyncio.to_thread(self._device.read, REPORT_SIZE, VERSION_HANDSHAKE_TIMEOUT_MS)
-        except (hid.HIDException, OSError) as exc:
+        except OSError as exc:
             logger.debug("version handshake read failed: %s", exc)
             return
         if not reply or len(reply) < 4:
@@ -441,14 +636,15 @@ class HidSender:
         if self._device is None:
             logger.debug("send() on disconnected HidSender; dropping %d bytes", len(payload))
             return False
-        # hidapi expects the leading byte to be the HID report ID.
-        # QMK's Raw HID is report ID 0.
+        # Leading 0x00 is the report-ID prefix the kernel hidraw write
+        # interface expects for unnumbered reports. QMK's Raw HID is
+        # unnumbered.
         assert len(payload) == REPORT_SIZE
         try:
             self._device.write(b"\x00" + payload)
             return True
-        except (hid.HIDException, OSError) as exc:
-            logger.warning("hid write failed (%s)", exc)
+        except OSError as exc:
+            logger.warning("hidraw write failed (%s)", exc)
             self.close()
             return False
 
@@ -851,7 +1047,7 @@ class Bridge:
                     await self.hid.log_version_handshake()
             else:
                 vid, pid = self.hid.active_vid_pid
-                if not hid.enumerate(vid, pid):
+                if not _enumerate_vid_pid(vid, pid):
                     self.hid.close()
             try:
                 await asyncio.wait_for(self._stopping.wait(), timeout=KEYBOARD_PRESENCE_POLL_S)

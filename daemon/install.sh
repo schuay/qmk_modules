@@ -60,12 +60,12 @@ install_deps() {
 
     # If the modules already import, the user has them satisfied another
     # way (distro packages, venv already on sys.path, etc.). Don't touch.
-    if python3 -c "import evdev, hid, pyudev" 2>/dev/null; then
+    if python3 -c "import evdev, pyudev" 2>/dev/null; then
         say "Python dependencies already importable; skipping pip."
         return
     fi
 
-    say "Installing Python dependencies (evdev, hid, pyudev)..."
+    say "Installing Python dependencies (evdev, pyudev)..."
     # Try pip --user first. On PEP 668-protected distros (Arch, Debian
     # bookworm+, Ubuntu 23.04+, Fedora 39+), this fails with an
     # "externally-managed-environment" error. Those distros want you to
@@ -88,8 +88,8 @@ system Python environment as externally managed). Pick one:
 
   * Install via distro packages, then re-run this script (the importable-
     modules probe will detect them and skip pip):
-      Arch:   sudo pacman -S python-evdev python-hid python-pyudev
-      Debian: sudo apt install python3-evdev python3-hid python3-pyudev
+      Arch:   sudo pacman -S python-evdev python-pyudev
+      Debian: sudo apt install python3-evdev python3-pyudev
 
   * Or: install in a venv and run the daemon from there:
       python3 -m venv ~/.venv-qmk-mouse-bridge
@@ -176,10 +176,10 @@ do_uninstall() {
 
     cat <<EOF
 
-Uninstalled. Python dependencies (evdev, hid, pyudev) installed via pip
+Uninstalled. Python dependencies (evdev, pyudev) installed via pip
 were left in place; remove with:
 
-    pip uninstall -y evdev hid pyudev
+    pip uninstall -y evdev pyudev
 
 EOF
 }
