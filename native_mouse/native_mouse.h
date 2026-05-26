@@ -3,7 +3,13 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
+
+#include "keyboard.h"  // keypos_t, keyevent_t, MAKE_EVENT, KEY_EVENT, KEYLOC_* base values
+// Note: DEFAULT_MOUSE_*MAP references QK_MOUSE_* from keycodes.h. We
+// don't include it here -- consumers that use the DEFAULT_* macros
+// pull keycodes.h transitively via QMK_KEYBOARD_H.
 
 /**
  * \file
@@ -130,13 +136,114 @@
  * the wire protocol spec but are out of scope here.
  */
 
-#if !defined(MOUSE_MAP_ENABLE)
-#    error "native_mouse requires MOUSE_MAP_ENABLE -- declare it in your keymap.json features or rules.mk."
-#endif
-
 #if !defined(KEYBOARD_SHARED_EP) || !defined(MOUSE_SHARED_EP)
 #    error "native_mouse requires KEYBOARD_SHARED_EP and MOUSE_SHARED_EP so keyboard and mouse reports share a single USB IN endpoint FIFO. See the 'Endpoint ordering' section in native_mouse.h."
 #endif
+
+/* ------------------------------------------------------------------
+ * Mouse-map ABI surface
+ *
+ * This module owns every symbol related to the "mouse keypos" world:
+ * the keyevent_t.type values, the keypos_t.row sentinels, the per-axis
+ * count constants, the event-factory macros, and the layered keymap
+ * arrays (mouse_buttonmap / mouse_wheelmap). Core knows nothing about
+ * any of it.
+ *
+ * Value reservations:
+ *   - keyevent_type_t: 7 (button), 8 (wheel) -- next free after the
+ *     core-reserved labels in quantum/keyboard.h. Assigning a uint8 to
+ *     keyevent_t.type is implicit-int-to-enum in C, which the action
+ *     pipeline accepts (CHORDAL_HOLD only checks != KEY_EVENT).
+ *   - KEYLOC_*:        248 (wheel), 249 (button) -- in the
+ *     core-reserved range, below KEYLOC_DIP_SWITCH_OFF=250.
+ * ------------------------------------------------------------------ */
+
+/* Mouse-button slot count. Width of the mouse_buttonmap row dimension
+ * and of the buttons mask in QMK's HID mouse descriptor. Hard-pinned
+ * at 8 because the descriptor in tmk_core/protocol/usb_descriptor.c
+ * uses a literal 8-bit buttons field; raising this would be a
+ * descriptor change out of scope here. */
+#define MOUSE_BUTTON_COUNT 8
+
+/* Mouse wheel directions. The col index of MOUSE_WHEEL_EVENTs and the
+ * second dimension of mouse_wheelmap. */
+enum mouse_wheel_direction {
+    MOUSE_WHEEL_UP    = 0,
+    MOUSE_WHEEL_DOWN  = 1,
+    MOUSE_WHEEL_LEFT  = 2,
+    MOUSE_WHEEL_RIGHT = 3,
+    NUM_MOUSE_WHEEL_DIRECTIONS,
+};
+
+/* keypos_t.row sentinels for mouse-keypos events. Picked below
+ * KEYLOC_DIP_SWITCH_OFF (250) so future core additions can grow down
+ * without clashing. Values are intentionally outside MATRIX_ROWS. */
+#define KEYLOC_MOUSE_BUTTON 249
+#define KEYLOC_MOUSE_WHEEL 248
+
+/* keyevent_t.type values for mouse-keypos events. Reservation extends
+ * the core-defined keyevent_type_t enum. The explicit cast is what
+ * makes assigning these to .type work in both C and C++ (C++ rejects
+ * raw int -> enum conversion). */
+#define MOUSE_BUTTON_EVENT ((keyevent_type_t)7)
+#define MOUSE_WHEEL_EVENT ((keyevent_type_t)8)
+
+static inline bool IS_MOUSE_BUTTON_EVENT(const keyevent_t event) {
+    return event.type == MOUSE_BUTTON_EVENT;
+}
+static inline bool IS_MOUSE_WHEEL_EVENT(const keyevent_t event) {
+    return event.type == MOUSE_WHEEL_EVENT;
+}
+static inline bool IS_MOUSEEVENT(const keyevent_t event) {
+    return IS_MOUSE_BUTTON_EVENT(event) || IS_MOUSE_WHEEL_EVENT(event);
+}
+
+/* Mouse events.
+ *
+ * Synthesize a keyevent that flows through QMK's normal action pipeline
+ * (action_exec -> process_record_quantum -> keymap_key_to_keycode).
+ * Hosts of external mouse activity -- a Raw HID dispatcher, a
+ * pointing-device button handler, a foot-pedal sensor -- call these
+ * to inject button/wheel events into the keymap-level dispatch via
+ * mouse_buttonmap / mouse_wheelmap.
+ *
+ *   btn_id: 0..7, indexing the eight buttons QMK's mouse HID descriptor
+ *           already exposes (Button 1..Button 8, matching the kernel
+ *           evdev codes BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_SIDE,
+ *           BTN_EXTRA, BTN_FORWARD, BTN_BACK, BTN_TASK).
+ *   dir:    one of MOUSE_WHEEL_UP, MOUSE_WHEEL_DOWN, MOUSE_WHEEL_LEFT,
+ *           MOUSE_WHEEL_RIGHT (0..3).
+ */
+#define MAKE_MOUSE_BUTTON_EVENT(btn_id, press) MAKE_EVENT(KEYLOC_MOUSE_BUTTON, (btn_id), (press), MOUSE_BUTTON_EVENT)
+#define MAKE_MOUSE_WHEEL_EVENT(dir, press) MAKE_EVENT(KEYLOC_MOUSE_WHEEL, (dir), (press), MOUSE_WHEEL_EVENT)
+
+/* Identity-passthrough initializer lists for one row of mouse_buttonmap
+ * or mouse_wheelmap. Use these to give a layer "act like a normal mouse"
+ * behavior without spelling out every keycode:
+ *
+ *     const uint16_t PROGMEM mouse_buttonmap[][MOUSE_BUTTON_COUNT] = {
+ *         [BASE]    = DEFAULT_MOUSE_BUTTONMAP,
+ *         [GAMING]  = {KC_Q, KC_W, ...},
+ *         [BROWSER] = DEFAULT_MOUSE_BUTTONMAP,
+ *     };
+ */
+#define DEFAULT_MOUSE_BUTTONMAP {QK_MOUSE_BUTTON_1, QK_MOUSE_BUTTON_2, QK_MOUSE_BUTTON_3, QK_MOUSE_BUTTON_4, QK_MOUSE_BUTTON_5, QK_MOUSE_BUTTON_6, QK_MOUSE_BUTTON_7, QK_MOUSE_BUTTON_8}
+#define DEFAULT_MOUSE_WHEELMAP {QK_MOUSE_WHEEL_UP, QK_MOUSE_WHEEL_DOWN, QK_MOUSE_WHEEL_LEFT, QK_MOUSE_WHEEL_RIGHT}
+
+/* Introspection helpers, defined in introspection.c (compiled inside
+ * core's keymap_introspection.c translation unit). */
+uint8_t  mouse_buttonmap_layer_count_raw(void);
+uint8_t  mouse_buttonmap_layer_count(void);
+uint16_t keycode_at_mouse_buttonmap_location_raw(uint8_t layer_num, uint8_t button_idx);
+uint16_t keycode_at_mouse_buttonmap_location(uint8_t layer_num, uint8_t button_idx);
+uint8_t  mouse_wheelmap_layer_count_raw(void);
+uint8_t  mouse_wheelmap_layer_count(void);
+uint16_t keycode_at_mouse_wheelmap_location_raw(uint8_t layer_num, uint8_t direction);
+uint16_t keycode_at_mouse_wheelmap_location(uint8_t layer_num, uint8_t direction);
+
+/* ------------------------------------------------------------------
+ * Raw HID transport
+ * ------------------------------------------------------------------ */
 
 #ifndef RAW_HID_MOUSE_PREFIX
 #    define RAW_HID_MOUSE_PREFIX 0xFD
