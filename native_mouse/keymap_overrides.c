@@ -15,7 +15,9 @@
 
 #include "action_layer.h"
 #include "keycode.h"
+#include "keycodes.h"  // QK_MOUSE_BUTTON_* / QK_MOUSE_WHEEL_* for DEFAULT_MOUSE_*MAP
 #include "keymap_introspection.h"
+#include "progmem.h"
 
 #ifdef ENCODER_MAP_ENABLE
 #    include "encoder.h"
@@ -23,6 +25,57 @@
 #ifdef DIP_SWITCH_MAP_ENABLE
 #    include "dip_switch.h"
 #endif
+
+// ---------------------------------------------------------------------
+// Weak-default mouse_buttonmap / mouse_wheelmap
+//
+// Lets a user enable the module without defining mouse_buttonmap or
+// mouse_wheelmap and still get an identity passthrough -- every layer
+// behaves like a normal mouse, button N -> QK_MOUSE_BUTTON_<N+1>, wheel
+// dir -> QK_MOUSE_WHEEL_<DIR>.
+//
+// Pattern (lifted verbatim from the rejected lives-in-core branch's
+// quantum/mouse_map_default.c):
+//   - Declare mouse_buttonmap / mouse_wheelmap as `extern ... weak`
+//     here. With no strong definition in the user's keymap, the symbol
+//     stays unresolved at link time and `&mouse_buttonmap` is NULL.
+//   - Define a separately-named static `*_default_passthrough` array
+//     sized to MAX_LAYER as the fallback.
+//   - mouse_buttonmap_lookup_or_default() runtime-tests
+//     `&mouse_buttonmap != NULL` and picks the right source.
+//
+// Load-bearing: this TU does NOT include KEYMAP_C. If it did, the
+// compiler would see both the weak extern and the user's strong
+// definition (when present), constant-fold the null-check, and either
+// trip -Werror=address or optimize the fallback away under LTO. The
+// runtime branch only stays meaningful because the strong definition
+// is opaque here.
+// ---------------------------------------------------------------------
+
+extern const uint16_t PROGMEM mouse_buttonmap[][MOUSE_BUTTON_COUNT] __attribute__((weak));
+extern const uint16_t PROGMEM mouse_wheelmap[][NUM_MOUSE_WHEEL_DIRECTIONS] __attribute__((weak));
+
+static const uint16_t PROGMEM mouse_buttonmap_default_passthrough[MAX_LAYER][MOUSE_BUTTON_COUNT] = {
+    [0 ... MAX_LAYER - 1] = DEFAULT_MOUSE_BUTTONMAP,
+};
+
+static const uint16_t PROGMEM mouse_wheelmap_default_passthrough[MAX_LAYER][NUM_MOUSE_WHEEL_DIRECTIONS] = {
+    [0 ... MAX_LAYER - 1] = DEFAULT_MOUSE_WHEELMAP,
+};
+
+uint16_t mouse_buttonmap_lookup_or_default(uint8_t layer_num, uint8_t button_idx) {
+    if (&mouse_buttonmap != NULL) {
+        return pgm_read_word(&mouse_buttonmap[layer_num][button_idx]);
+    }
+    return pgm_read_word(&mouse_buttonmap_default_passthrough[layer_num][button_idx]);
+}
+
+uint16_t mouse_wheelmap_lookup_or_default(uint8_t layer_num, uint8_t direction) {
+    if (&mouse_wheelmap != NULL) {
+        return pgm_read_word(&mouse_wheelmap[layer_num][direction]);
+    }
+    return pgm_read_word(&mouse_wheelmap_default_passthrough[layer_num][direction]);
+}
 
 // ---------------------------------------------------------------------
 // keymap_key_to_keycode override
